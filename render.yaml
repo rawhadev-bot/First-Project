@@ -14,3 +14,12 @@ services:
         sync: false
       - key: TWILIO_FROM_NUMBER
         sync: false
+  - type: web
+    name: gp-shop
+    runtime: python
+    rootDir: gp-shop
+    buildCommand: ""
+    startCommand: python app.py
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
