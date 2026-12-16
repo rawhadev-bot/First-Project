@@ -16,7 +16,7 @@ services:
       - key: TWILIO_FROM_NUMBER
         sync: false
   - type: web
-    name: gp-shop
+    name: raha-store
     runtime: python
     plan: free
     rootDir: gp-shop

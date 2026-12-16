@@ -1,4 +1,4 @@
-# GP Shop — Python e-commerce demo
+# Raha Store — Python e-commerce demo
 
 Frontend + backend + SQLite database in one Python file. No pip installs.
 

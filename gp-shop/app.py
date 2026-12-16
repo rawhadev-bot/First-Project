@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GP Shop demo: Python e-commerce site (frontend + backend + SQLite).
+"""Raha Store demo: Python e-commerce site (frontend + backend + SQLite).
 Run: python app.py  ->  http://127.0.0.1:8001
 Digital payment is a demo option; connect bKash/Nagad/card gateway for real payment.
 """
@@ -57,14 +57,14 @@ def twilio_ready():
 def send_otp_sms(phone,code):
     sid,token,sender=(os.environ[k] for k in ("TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_FROM_NUMBER"))
     req=urllib.request.Request(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-      data=urllib.parse.urlencode({"To":phone,"From":sender,"Body":f"Your GP Shop OTP is {code}. Valid 10 minutes."}).encode(),
+      data=urllib.parse.urlencode({"To":phone,"From":sender,"Body":f"Your Raha Store OTP is {code}. Valid 10 minutes."}).encode(),
       headers={"Authorization":"Basic "+base64.b64encode(f"{sid}:{token}".encode()).decode()},method="POST")
     urllib.request.urlopen(req,timeout=20).read()
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GP Shop</title><style>
+<title>Raha Store</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f4f7fb;color:#10233f}
 header{background:linear-gradient(135deg,#0072bc,#00a651);color:#fff;padding:22px 18px;position:sticky;top:0;z-index:5}
 header h1{margin:0;font-size:28px}header p{margin:4px 0 0;opacity:.92}
@@ -79,7 +79,7 @@ input,textarea,select{width:100%;padding:12px;margin:6px 0 12px;border:1px solid
 .row{display:flex;justify-content:space-between;gap:12px;padding:7px 0}.total{font-size:20px;font-weight:900}
 .qty button{width:34px;padding:5px}.muted{color:#64748b}.ok{color:#008a43;font-weight:800}.err{color:#dc2626;font-weight:700}
 </style></head><body>
-<header><h1>🛒 GP Shop</h1><p>GP products + mobile accessories</p></header>
+<header><h1>🛒 Raha Store</h1><p>GP products + mobile accessories</p></header>
 <div class="wrap">
  <div class="panel"><h2>👤 Signup / Login (OTP)</h2><p id="who" class="muted">Login kora nai.</p>
   <label>Naam (signup er jonno)</label><input id="authName" placeholder="Tomar naam">
@@ -231,5 +231,5 @@ class H(BaseHTTPRequestHandler):
         self.send_json(201,{"ok":True,"order_id":oid,"subtotal":subtotal,"delivery":delivery,"total":total,"payment":payment,"status":status})
 
 if __name__=="__main__":
-    db().close(); print(f"GP Shop running at http://{HOST}:{PORT}")
+    db().close(); print(f"Raha Store running at http://{HOST}:{PORT}")
     ThreadingHTTPServer((HOST,PORT),H).serve_forever()
