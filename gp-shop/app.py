@@ -3,7 +3,7 @@
 Run: python app.py  ->  http://127.0.0.1:8001
 Digital payment is a demo option; connect bKash/Nagad/card gateway for real payment.
 """
-import json, os, re, sqlite3
+import base64, hashlib, hmac, json, os, re, secrets, sqlite3, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,7 +33,34 @@ def db():
       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, phone TEXT, address TEXT,
       payment TEXT, items TEXT, subtotal INTEGER, delivery INTEGER, total INTEGER,
       status TEXT, created_at TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS users(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, phone TEXT UNIQUE, created_at TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS otps(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, purpose TEXT, name TEXT,
+      code_hash TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS sessions(
+      token TEXT PRIMARY KEY, phone TEXT, created_at TEXT)""")
     return c
+
+def norm_phone(raw):
+    v=re.sub(r"[\s\-()]","",str(raw or ""))
+    if re.fullmatch(r"01[3-9]\d{8}",v): return "+880"+v[1:]
+    if re.fullmatch(r"8801[3-9]\d{8}",v): return "+"+v
+    if re.fullmatch(r"\+\d{8,15}",v): return v
+    return None
+
+def hash_code(phone,code): return hashlib.sha256(f"{phone}:{code}".encode()).hexdigest()
+
+def twilio_ready():
+    return all(os.environ.get(k) for k in ("TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_FROM_NUMBER"))
+
+def send_otp_sms(phone,code):
+    sid,token,sender=(os.environ[k] for k in ("TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_FROM_NUMBER"))
+    req=urllib.request.Request(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+      data=urllib.parse.urlencode({"To":phone,"From":sender,"Body":f"Your GP Shop OTP is {code}. Valid 10 minutes."}).encode(),
+      headers={"Authorization":"Basic "+base64.b64encode(f"{sid}:{token}".encode()).decode()},method="POST")
+    urllib.request.urlopen(req,timeout=20).read()
+
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -54,6 +81,13 @@ input,textarea,select{width:100%;padding:12px;margin:6px 0 12px;border:1px solid
 </style></head><body>
 <header><h1>🛒 GP Shop</h1><p>GP products + mobile accessories</p></header>
 <div class="wrap">
+ <div class="panel"><h2>👤 Signup / Login (OTP)</h2><p id="who" class="muted">Login kora nai.</p>
+  <label>Naam (signup er jonno)</label><input id="authName" placeholder="Tomar naam">
+  <label>Mobile number</label><input id="authPhone" placeholder="01XXXXXXXXX">
+  <div style="display:flex;gap:10px"><button onclick="otp('signup')">Signup OTP pathao</button>
+  <button class="alt" onclick="otp('login')">Login OTP pathao</button></div>
+  <label>OTP code</label><input id="authCode" inputmode="numeric" maxlength="6" placeholder="6 digit code">
+  <button onclick="verifyOtp()">OTP verify koro</button><p id="authMsg"></p></div>
  <h2>Products</h2><div class="grid" id="products"></div>
  <div class="panel"><h2>🛍️ Cart</h2><div id="cart" class="muted">Cart khali. Product add koro.</div>
   <div class="row"><span>Subtotal</span><b id="sub">৳0</b></div>
@@ -98,13 +132,23 @@ $('checkout').onsubmit=async e=>{e.preventDefault();
  $('msg').className=r.ok?'ok':'err';
  $('msg').textContent=r.ok?`✅ Order #${d.order_id} confirm! Total ${tk(d.total)} (${d.payment.toUpperCase()})`:d.error;
  if(r.ok){cart={};render();orders();}};
-load();
+async function otp(purpose){let r=await fetch('/api/auth/request-otp',{method:'POST',
+ headers:{'Content-Type':'application/json'},body:JSON.stringify({purpose,name:$('authName').value,phone:$('authPhone').value})});
+ let d=await r.json();$('authMsg').className=r.ok?'ok':'err';
+ $('authMsg').textContent=r.ok?d.message+(d.demo_code?' Demo OTP: '+d.demo_code:''):d.error;}
+async function verifyOtp(){let r=await fetch('/api/auth/verify',{method:'POST',
+ headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:$('authPhone').value,code:$('authCode').value})});
+ let d=await r.json();$('authMsg').className=r.ok?'ok':'err';$('authMsg').textContent=r.ok?d.message:d.error;me();}
+async function me(){let d=await(await fetch('/api/auth/me')).json();
+ $('who').textContent=d.user?('✅ Login: '+d.user.name+' ('+d.user.phone+')'):'Login kora nai.';}
+load();me();
 </script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): print(self.command,self.path)
-    def send_json(self,s,p):
+    def send_json(self,s,p,cookie=None):
         b=json.dumps(p).encode();self.send_response(s)
+        if cookie: self.send_header('Set-Cookie',cookie)
         self.send_header("Content-Type","application/json");self.send_header("Content-Length",len(b));self.end_headers();self.wfile.write(b)
     def do_GET(self):
         if self.path=="/":
@@ -112,12 +156,56 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length",len(b));self.end_headers();self.wfile.write(b)
         elif self.path=="/api/products": self.send_json(200,{"products":PRODUCTS})
         elif self.path=="/api/health": self.send_json(200,{"ok":True,"database":"sqlite","delivery_charge":DELIVERY_CHARGE})
+        elif self.path=="/api/auth/me":
+            token=(self.headers.get("Cookie") or "").split("session=")[-1].split(";")[0] if "session=" in (self.headers.get("Cookie") or "") else ""
+            with db() as c:
+                row=c.execute("SELECT u.name,u.phone FROM sessions s JOIN users u ON u.phone=s.phone WHERE s.token=?",(token,)).fetchone() if token else None
+            self.send_json(200,{"user":{"name":row["name"],"phone":row["phone"]} if row else None})
         elif self.path=="/api/orders":
             with db() as c: rows=c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 20").fetchall()
             self.send_json(200,{"orders":[{"id":r["id"],"payment":r["payment"],"total":r["total"],
                 "status":r["status"],"created_at":r["created_at"]} for r in rows]})
         else: self.send_json(404,{"error":"Not found"})
     def do_POST(self):
+        if self.path in ("/api/auth/request-otp","/api/auth/verify"):
+            try: data=json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            except Exception: data={}
+            phone=norm_phone(data.get("phone",""))
+            if not phone: return self.send_json(400,{"error":"Sothik mobile number dao."})
+            now=datetime.now(timezone.utc)
+            if self.path.endswith("request-otp"):
+                purpose=data.get("purpose"); name=str(data.get("name","")).strip()
+                if purpose not in ("signup","login"): return self.send_json(400,{"error":"Signup ba login select koro."})
+                with db() as c:
+                    exists=c.execute("SELECT id FROM users WHERE phone=?",(phone,)).fetchone()
+                    if purpose=="signup" and exists: return self.send_json(400,{"error":"Ei number e account ache. Login koro."})
+                    if purpose=="signup" and not name: return self.send_json(400,{"error":"Signup er jonno naam dao."})
+                    if purpose=="login" and not exists: return self.send_json(400,{"error":"Account nai. Age signup koro."})
+                    recent=c.execute("SELECT COUNT(*) c FROM otps WHERE phone=? AND created_at>=?",
+                        (phone,(now.replace(minute=0,second=0,microsecond=0)).isoformat())).fetchone()["c"]
+                    if recent>=5: return self.send_json(429,{"error":"Beshi OTP request. Pore try koro."})
+                    code=f"{secrets.randbelow(1000000):06d}"
+                    if twilio_ready():
+                        try: send_otp_sms(phone,code)
+                        except Exception as e: return self.send_json(502,{"error":f"OTP pathano jayni: {e}"})
+                    from datetime import timedelta
+                    c.execute("INSERT INTO otps(phone,purpose,name,code_hash,expires_at,created_at) VALUES(?,?,?,?,?,?)",
+                        (phone,purpose,name,hash_code(phone,code),(now+timedelta(minutes=10)).isoformat(),now.isoformat()))
+                payload={"ok":True,"message":"OTP pathano hoyeche."}
+                if not twilio_ready(): payload["demo_code"]=code
+                return self.send_json(200,payload)
+            code=str(data.get("code","")).strip()
+            with db() as c:
+                row=c.execute("SELECT * FROM otps WHERE phone=? AND used=0 ORDER BY id DESC LIMIT 1",(phone,)).fetchone()
+                if not row or row["expires_at"]<now.isoformat() or not hmac.compare_digest(row["code_hash"],hash_code(phone,code)):
+                    return self.send_json(400,{"error":"OTP bhul ba expired."})
+                c.execute("UPDATE otps SET used=1 WHERE id=?",(row["id"],))
+                if row["purpose"]=="signup":
+                    c.execute("INSERT OR IGNORE INTO users(name,phone,created_at) VALUES(?,?,?)",(row["name"],phone,now.isoformat()))
+                token=secrets.token_urlsafe(32)
+                c.execute("INSERT INTO sessions(token,phone,created_at) VALUES(?,?,?)",(token,phone,now.isoformat()))
+            return self.send_json(200,{"ok":True,"message":"✅ OTP verify hoyeche. Login successful!"},
+                cookie=f"session={token}; Path=/; HttpOnly; SameSite=Lax")
         if self.path!="/api/orders": return self.send_json(404,{"error":"Not found"})
         try: data=json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except Exception: data={}
