@@ -2,6 +2,7 @@ services:
   - type: web
     name: call-me-back
     runtime: python
+    plan: free
     rootDir: callback-app
     buildCommand: ""
     startCommand: python app.py
@@ -17,6 +18,7 @@ services:
   - type: web
     name: gp-shop
     runtime: python
+    plan: free
     rootDir: gp-shop
     buildCommand: ""
     startCommand: python app.py
